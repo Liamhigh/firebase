@@ -5,6 +5,7 @@ import { startServer } from "./api/server.js";
 import { ensureVault } from "./storage/vault.js";
 import { demoDocuments } from "./forensics/engine.js";
 import { createApiKey, isRole, ROLES } from "./api/auth.js";
+import { OutboxMailer, SmtpTransport } from "./notifications/smtp.js";
 
 async function main(): Promise<void> {
   const [cmd = "help", ...rest] = process.argv.slice(2);
@@ -15,6 +16,15 @@ async function main(): Promise<void> {
   switch (cmd) {
     case "serve": {
       startServer(firewall);
+      if (config.smtp?.enabled) {
+        const outbox = new OutboxMailer(config, new SmtpTransport(config));
+        const timer = setInterval(() => {
+          void outbox.processOutbox().catch(() => undefined);
+        }, 60_000);
+        timer.unref();
+        void outbox.processOutbox().catch(() => undefined);
+        console.log("SMTP outbox enabled — outbound email will be delivered via " + config.smtp.host);
+      }
       break;
     }
     case "demo": {

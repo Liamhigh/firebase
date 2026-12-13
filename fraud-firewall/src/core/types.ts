@@ -233,6 +233,16 @@ export interface FirewallConfig {
       burst: number;
     };
   };
+  /** SMTP delivery for the email outbox. Password is read from env only. */
+  smtp?: {
+    enabled: boolean;
+    host: string;
+    port: number;
+    user: string;
+    /** Name of the env var holding the SMTP password — never stored in config. */
+    password_env: string;
+    minVersion: string;
+  };
 }
 
 export interface DetectionSignal {

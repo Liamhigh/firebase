@@ -65,6 +65,16 @@ const FirewallConfigSchema = z.object({
       })
       .optional(),
   }),
+  smtp: z
+    .object({
+      enabled: z.boolean(),
+      host: z.string(),
+      port: z.number().int().min(1).max(65535),
+      user: z.string(),
+      password_env: z.string().min(1),
+      minVersion: z.string().min(1),
+    })
+    .optional(),
 });
 
 function requiredNumber(name: string, raw: string): number {

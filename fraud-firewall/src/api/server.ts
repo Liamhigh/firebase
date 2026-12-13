@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFileSync, existsSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync, unlinkSync, existsSync, statSync } from "node:fs";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FraudFirewall } from "../pipeline/firewall.js";
@@ -12,6 +12,15 @@ import { PdfOcrExtractor } from "../forensics/pdfExtractor.js";
 import { authenticate, hasMinimumRole, type AuthContext, type Role } from "./auth.js";
 import { RateLimiter } from "./rateLimit.js";
 import { appendApiAudit, sha512Hex } from "./audit.js";
+import { verifyConstitutionIntegrity } from "../core/constitution.js";
+import { SealCreditError } from "../core/sealCredits.js";
+import {
+  commissionSummaryByMonth,
+  isValidInvoiceId,
+  listInvoices,
+  markInvoicePaid,
+  sweepOverdueInvoices,
+} from "../core/commission.js";
 import { z } from "zod";
 
 const WEB_ROOT = resolve(
@@ -49,6 +58,9 @@ const ROUTE_MIN_ROLE: { method: string; pattern: RegExp; role: Role }[] = [
   { method: "POST", pattern: /^\/v1\/transactions$/, role: "analyst" },
   { method: "POST", pattern: /^\/v1\/monitor$/, role: "analyst" },
   { method: "POST", pattern: /^\/v1\/seal$/, role: "lead" },
+  { method: "POST", pattern: /^\/v1\/seal\/batch$/, role: "lead" },
+  { method: "GET", pattern: /^\/v1\/invoices$/, role: "compliance_officer" },
+  { method: "POST", pattern: /^\/v1\/invoices\/[^/]+\/paid$/, role: "compliance_officer" },
   { method: "GET", pattern: /^\/v1\/evidence$/, role: "analyst" },
   { method: "POST", pattern: /^\/v1\/evidence$/, role: "analyst" },
   { method: "POST", pattern: /^\/v1\/extract$/, role: "analyst" },
@@ -267,6 +279,33 @@ export function startServer(firewall: FraudFirewall): {
         });
       }
 
+      // Readiness probe (public, for Docker/K8s healthchecks): 503 unless
+      // the vault is writable, the constitution hash verifies, and the
+      // seal-credit ledger loads.
+      if (method === "GET" && url.pathname === "/ready") {
+        const checks = {
+          vault_writable: false,
+          constitution_verified: verifyConstitutionIntegrity(),
+          ledger_loads: false,
+        };
+        try {
+          const probe = join(config.storage.vault_dir, ".ready-probe");
+          writeFileSync(probe, "ok", "utf8");
+          unlinkSync(probe);
+          checks.vault_writable = true;
+        } catch {
+          checks.vault_writable = false;
+        }
+        try {
+          firewall.getCredits();
+          checks.ledger_loads = true;
+        } catch {
+          checks.ledger_loads = false;
+        }
+        const ok = checks.vault_writable && checks.constitution_verified && checks.ledger_loads;
+        return respond(ok ? 200 : 503, { ok, ...checks });
+      }
+
       // Every API route requires a Bearer API key with a sufficient role.
       // Only /health and static web files remain public.
       const isApi =
@@ -371,6 +410,74 @@ export function startServer(firewall: FraudFirewall): {
           constitution_hash: sealed.constitutionEmbedded.hash,
           low_balance_warning: sealed.lowBalanceWarning,
         });
+      }
+
+      if (method === "POST" && url.pathname === "/v1/seal/batch") {
+        const body = parseJsonBody(rawBody ?? "") as {
+          documents?: Array<{
+            document_reference?: string;
+            title?: string;
+            body_text?: string;
+          }>;
+        };
+        const docs = body.documents;
+        if (!Array.isArray(docs) || docs.length === 0) {
+          return respond(400, { error: "documents (non-empty array) required" });
+        }
+        for (const d of docs) {
+          if (!d?.document_reference || !d?.title || !d?.body_text) {
+            return respond(400, {
+              error: "each document needs document_reference, title, body_text",
+            });
+          }
+        }
+        try {
+          const sealed = await firewall.sealBatch(
+            docs.map((d) => ({
+              documentReference: d.document_reference as string,
+              title: d.title as string,
+              bodyText: d.body_text as string,
+            })),
+          );
+          return respond(200, {
+            sealed_count: sealed.length,
+            seals: sealed.map((s) => s.seal),
+          });
+        } catch (err) {
+          if (err instanceof SealCreditError) {
+            return respond(402, { error: err.message });
+          }
+          return respond(400, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      if (method === "GET" && url.pathname === "/v1/invoices") {
+        const swept = sweepOverdueInvoices(config);
+        return respond(200, {
+          invoices: listInvoices(config),
+          overdue_marked: swept.length,
+        });
+      }
+
+      if (method === "POST" && /^\/v1\/invoices\/[^/]+\/paid$/.test(url.pathname)) {
+        const invoiceId = url.pathname.split("/")[3] ?? "";
+        if (!isValidInvoiceId(invoiceId)) {
+          return respond(400, { error: "Invalid invoice ID" });
+        }
+        const body = parseJsonBody(rawBody ?? "") as { payment_ref?: string };
+        if (!body.payment_ref) {
+          return respond(400, { error: "payment_ref required" });
+        }
+        try {
+          const invoice = markInvoicePaid(config, invoiceId, body.payment_ref);
+          return respond(200, { invoice });
+        } catch (err) {
+          return respond(400, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
 
       if (method === "GET" && url.pathname === "/v1/evidence") {
@@ -644,6 +751,10 @@ export function startServer(firewall: FraudFirewall): {
               error: err instanceof Error ? err.message : String(err),
             });
           }
+        }
+
+        if (method === "GET" && url.pathname === "/api/v1/admin/commission-summary") {
+          return respond(200, { by_month: commissionSummaryByMonth(config) });
         }
 
         if (method === "GET" && url.pathname === "/api/v1/admin/audit-log/json") {

@@ -53,5 +53,13 @@
       "requests_per_minute": 60,
       "burst": 20
     }
+  },
+  "smtp": {
+    "enabled": false,
+    "host": "",
+    "port": 587,
+    "user": "",
+    "password_env": "SMTP_PASSWORD",
+    "minVersion": "TLSv1.3"
   }
 }

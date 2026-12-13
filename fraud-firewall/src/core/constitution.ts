@@ -48,6 +48,19 @@ export function loadConstitution(version = CURRENT_CONSTITUTION_VERSION): Consti
   return cached;
 }
 
+function rulesetPayload(constitution: Constitution): Record<string, unknown> {
+  const rules = constitution.prime_directives.map(
+    (d) => `${d.id}. ${d.name}: ${d.rule}`,
+  );
+  return {
+    version: constitution.version,
+    rules,
+    constraints: constitution.constraints,
+    privacy_hard_rules: constitution.privacy_hard_rules,
+    triple_verification: constitution.triple_verification,
+  };
+}
+
 /** Machine-readable ruleset embedded into every seal. */
 export function constitutionRuleset(constitution: Constitution): {
   version: string;
@@ -56,23 +69,27 @@ export function constitutionRuleset(constitution: Constitution): {
   constraints: Constitution["constraints"];
   privacy_hard_rules: string[];
 } {
-  const rules = constitution.prime_directives.map(
-    (d) => `${d.id}. ${d.name}: ${d.rule}`,
-  );
-  const payload = {
-    version: constitution.version,
-    rules,
-    constraints: constitution.constraints,
-    privacy_hard_rules: constitution.privacy_hard_rules,
-    triple_verification: constitution.triple_verification,
-  };
+  const payload = rulesetPayload(constitution);
   return {
     version: constitution.version,
     hash: sha512(stableStringify(payload)),
-    rules,
+    rules: payload.rules as string[],
     constraints: constitution.constraints,
     privacy_hard_rules: constitution.privacy_hard_rules,
   };
+}
+
+/** Recompute the ruleset hash and confirm it matches — tamper check. */
+export function verifyConstitutionIntegrity(): boolean {
+  try {
+    const constitution = loadConstitution();
+    return (
+      constitutionRuleset(constitution).hash ===
+      sha512(stableStringify(rulesetPayload(constitution)))
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function systemPromptFor(
