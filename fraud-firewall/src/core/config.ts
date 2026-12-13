@@ -58,6 +58,12 @@ const FirewallConfigSchema = z.object({
     host: z.string().min(1),
     port: z.number().int().min(1).max(65535),
     cors_allowed_origins: z.array(z.string()).optional(),
+    rate_limit: z
+      .object({
+        requests_per_minute: z.number().int().positive(),
+        burst: z.number().int().positive(),
+      })
+      .optional(),
   }),
 });
 

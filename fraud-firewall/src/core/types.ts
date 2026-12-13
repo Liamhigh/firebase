@@ -227,6 +227,11 @@ export interface FirewallConfig {
      * Production deployments should pin exact origins.
      */
     cors_allowed_origins?: string[];
+    /** Per-API-key token bucket limits. Defaults applied when omitted. */
+    rate_limit?: {
+      requests_per_minute: number;
+      burst: number;
+    };
   };
 }
 

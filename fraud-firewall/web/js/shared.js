@@ -13,9 +13,23 @@ export function toast(message, kind = "ok") {
   }, 3200);
 }
 
+export function getApiKey() {
+  let key = sessionStorage.getItem("vo_api_key");
+  if (!key) {
+    key = prompt("Enter your API key (sent as Authorization: Bearer):");
+    if (key) sessionStorage.setItem("vo_api_key", key.trim());
+  }
+  return key;
+}
+
 export async function api(path, options = {}) {
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+  if (path.startsWith("/v1/") || path.startsWith("/api/")) {
+    const key = getApiKey();
+    if (key) headers["Authorization"] = `Bearer ${key}`;
+  }
   const res = await fetch(path, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    headers,
     ...options,
   });
   const text = await res.text();

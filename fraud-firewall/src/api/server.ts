@@ -9,6 +9,9 @@ import { exportFindings } from "./export.js";
 import { AdminService } from "./admin.js";
 import { generateComplianceReport, generateAuditLog } from "./pdf-export.js";
 import { PdfOcrExtractor } from "../forensics/pdfExtractor.js";
+import { authenticate, hasMinimumRole, type AuthContext, type Role } from "./auth.js";
+import { RateLimiter } from "./rateLimit.js";
+import { appendApiAudit, sha512Hex } from "./audit.js";
 import { z } from "zod";
 
 const WEB_ROOT = resolve(
@@ -29,12 +32,75 @@ const MIME: Record<string, string> = {
   ".pdf": "application/pdf",
 };
 
-async function readBody(req: IncomingMessage): Promise<string> {
+/** Body caps: base64 PDFs need more room on /v1/extract; 1 MB elsewhere. */
+const MAX_BODY_EXTRACT = 25 * 1024 * 1024;
+const MAX_BODY_DEFAULT = 1024 * 1024;
+
+const SEAL_ID_PATTERN = /^seal-[a-f0-9]+$/;
+
+/**
+ * Route → minimum-role table. Only /health and static web files stay
+ * public; every API route requires a key with at least the listed role.
+ */
+const ROUTE_MIN_ROLE: { method: string; pattern: RegExp; role: Role }[] = [
+  { method: "GET", pattern: /^\/v1\/credits$/, role: "analyst" },
+  { method: "GET", pattern: /^\/v1\/agents$/, role: "analyst" },
+  { method: "POST", pattern: /^\/v1\/credits\/purchase$/, role: "head" },
+  { method: "POST", pattern: /^\/v1\/transactions$/, role: "analyst" },
+  { method: "POST", pattern: /^\/v1\/monitor$/, role: "analyst" },
+  { method: "POST", pattern: /^\/v1\/seal$/, role: "lead" },
+  { method: "GET", pattern: /^\/v1\/evidence$/, role: "analyst" },
+  { method: "POST", pattern: /^\/v1\/evidence$/, role: "analyst" },
+  { method: "POST", pattern: /^\/v1\/extract$/, role: "analyst" },
+  { method: "POST", pattern: /^\/v1\/chat$/, role: "analyst" },
+  { method: "GET", pattern: /^\/v1\/findings$/, role: "analyst" },
+  { method: "GET", pattern: /^\/v1\/g3\/candidates$/, role: "analyst" },
+  { method: "GET", pattern: /^\/(api\/)?v1\/rules\/manifest$/, role: "analyst" },
+  { method: "POST", pattern: /^\/v1\/rules\/publish$/, role: "lead" },
+  { method: "POST", pattern: /^\/v1\/g3\/(promote|reject)$/, role: "lead" },
+  { method: "GET", pattern: /^\/v1\/sealed\/[^/]+$/, role: "analyst" },
+  { method: "GET", pattern: /^\/v1\/export\/findings$/, role: "counsel" },
+  { method: "ANY", pattern: /^\/api\/v1\/admin\//, role: "compliance_officer" },
+];
+
+function minRoleFor(method: string, pathname: string): Role | null {
+  for (const route of ROUTE_MIN_ROLE) {
+    if ((route.method === "ANY" || route.method === method) && route.pattern.test(pathname)) {
+      return route.role;
+    }
+  }
+  return null;
+}
+
+class HttpError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
   const chunks: Buffer[] = [];
+  let size = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buf.length;
+    if (size > maxBytes) {
+      throw new HttpError(413, `Request body exceeds the ${maxBytes}-byte limit`);
+    }
+    chunks.push(buf);
   }
   return Buffer.concat(chunks).toString("utf8");
+}
+
+function parseJsonBody(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new HttpError(400, "Malformed JSON body");
+  }
 }
 
 /**
@@ -93,10 +159,6 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
     "Cache-Control": "no-store",
   });
   res.end(payload);
-}
-
-function notFound(res: ServerResponse): void {
-  sendJson(res, 404, { error: "Not found" });
 }
 
 /**
@@ -167,11 +229,20 @@ export function startServer(firewall: FraudFirewall): {
   url: string;
 } {
   const config = firewall.getConfig();
+  const rateLimiter = new RateLimiter(config);
   const server = createServer(async (req, res) => {
-    try {
-      const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
-      const method = req.method ?? "GET";
+    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    const method = req.method ?? "GET";
+    let statusCode = 500;
+    let auth: AuthContext | null = null;
+    let rawBody: string | null = null;
 
+    const respond = (status: number, body: unknown): void => {
+      statusCode = status;
+      sendJson(res, status, body);
+    };
+
+    try {
       // CORS: reflect allowed origins on every response; answer preflight.
       const allowedOrigins = config.server.cors_allowed_origins ?? [];
       const corsOrigin = corsOriginFor(req, allowedOrigins);
@@ -180,14 +251,15 @@ export function startServer(firewall: FraudFirewall): {
       if (method === "OPTIONS") {
         // Preflight from a disallowed origin is rejected outright.
         if (req.headers.origin && !corsOrigin) {
-          return sendJson(res, 403, { error: "Origin not allowed by CORS policy" });
+          return respond(403, { error: "Origin not allowed by CORS policy" });
         }
+        statusCode = 204;
         res.writeHead(204);
         return res.end();
       }
 
       if (method === "GET" && url.pathname === "/health") {
-        return sendJson(res, 200, {
+        return respond(200, {
           ok: true,
           service: "verum-omnis-fraud-firewall",
           constitution: config.constitution_version,
@@ -195,71 +267,97 @@ export function startServer(firewall: FraudFirewall): {
         });
       }
 
+      // Every API route requires a Bearer API key with a sufficient role.
+      // Only /health and static web files remain public.
+      const isApi =
+        url.pathname.startsWith("/v1/") || url.pathname.startsWith("/api/");
+      const minRole = isApi ? minRoleFor(method, url.pathname) : null;
+      if (isApi && minRole) {
+        const maxBytes =
+          url.pathname === "/v1/extract" ? MAX_BODY_EXTRACT : MAX_BODY_DEFAULT;
+        if (method !== "GET" && method !== "HEAD") {
+          rawBody = await readBody(req, maxBytes);
+        }
+        auth = authenticate(config, req.headers.authorization);
+        if (!auth) {
+          return respond(401, { error: "Missing or invalid API key" });
+        }
+        const retryAfter = rateLimiter.consume(auth.keyId);
+        if (retryAfter > 0) {
+          res.setHeader("Retry-After", String(retryAfter));
+          return respond(429, { error: "Rate limit exceeded; retry later" });
+        }
+        if (!hasMinimumRole(auth.role, minRole)) {
+          return respond(403, {
+            error: `Forbidden: this route requires role "${minRole}" or higher`,
+          });
+        }
+      }
+
       if (method === "GET" && url.pathname === "/v1/credits") {
-        return sendJson(res, 200, firewall.getCredits());
+        return respond(200, firewall.getCredits());
       }
 
       if (method === "GET" && url.pathname === "/v1/agents") {
-        return sendJson(res, 200, { agents: firewall.listAgents() });
+        return respond(200, { agents: firewall.listAgents() });
       }
 
       if (method === "POST" && url.pathname === "/v1/credits/purchase") {
-        const body = JSON.parse(await readBody(req)) as {
+        const body = parseJsonBody(rawBody ?? "") as {
           amount?: number;
           payment_ref?: string;
           cost_zar?: number;
         };
         if (!body.amount || !body.payment_ref) {
-          return sendJson(res, 400, { error: "amount and payment_ref required" });
+          return respond(400, { error: "amount and payment_ref required" });
         }
         const ledger = firewall.addSealCredits(
           body.amount,
           body.payment_ref,
           body.cost_zar,
         );
-        return sendJson(res, 200, ledger);
+        return respond(200, ledger);
       }
 
       if (method === "POST" && url.pathname === "/v1/transactions") {
-        const raw = JSON.parse(await readBody(req));
+        const raw = parseJsonBody(rawBody ?? "");
         const parsed = z.array(TransactionSchema).safeParse(
-          Array.isArray(raw) ? raw : raw.transactions,
+          Array.isArray(raw) ? raw : (raw as { transactions?: unknown }).transactions,
         );
         if (!parsed.success) {
-          return sendJson(res, 400, { error: parsed.error.flatten() });
+          return respond(400, { error: parsed.error.flatten() });
         }
         firewall.ingestMany(parsed.data);
-        return sendJson(res, 202, {
+        return respond(202, {
           ingested: parsed.data.length,
           message: "Transactions buffered for monitoring",
         });
       }
 
       if (method === "POST" && url.pathname === "/v1/monitor") {
-        const rawText = await readBody(req);
         let txns = undefined;
-        if (rawText.trim()) {
-          const raw = JSON.parse(rawText);
+        if (rawBody && rawBody.trim()) {
+          const raw = parseJsonBody(rawBody);
           const parsed = z.array(TransactionSchema).safeParse(
-            Array.isArray(raw) ? raw : raw.transactions,
+            Array.isArray(raw) ? raw : (raw as { transactions?: unknown }).transactions,
           );
           if (!parsed.success) {
-            return sendJson(res, 400, { error: parsed.error.flatten() });
+            return respond(400, { error: parsed.error.flatten() });
           }
           txns = parsed.data;
         }
         const result = await firewall.monitor(txns);
-        return sendJson(res, 200, result);
+        return respond(200, result);
       }
 
       if (method === "POST" && url.pathname === "/v1/seal") {
-        const body = JSON.parse(await readBody(req)) as {
+        const body = parseJsonBody(rawBody ?? "") as {
           document_reference?: string;
           title?: string;
           body_text?: string;
         };
         if (!body.document_reference || !body.title || !body.body_text) {
-          return sendJson(res, 400, {
+          return respond(400, {
             error: "document_reference, title, body_text required",
           });
         }
@@ -268,7 +366,7 @@ export function startServer(firewall: FraudFirewall): {
           title: body.title,
           bodyText: body.body_text,
         });
-        return sendJson(res, 200, {
+        return respond(200, {
           seal: sealed.seal,
           constitution_hash: sealed.constitutionEmbedded.hash,
           low_balance_warning: sealed.lowBalanceWarning,
@@ -276,63 +374,64 @@ export function startServer(firewall: FraudFirewall): {
       }
 
       if (method === "GET" && url.pathname === "/v1/evidence") {
-        return sendJson(res, 200, { evidence: firewall.listEvidence() });
+        return respond(200, { evidence: firewall.listEvidence() });
       }
 
       if (method === "POST" && url.pathname === "/v1/evidence") {
-        const raw = JSON.parse(await readBody(req));
+        const raw = parseJsonBody(rawBody ?? "");
         const docs = Array.isArray(raw)
           ? raw
-          : Array.isArray(raw?.documents)
-            ? raw.documents
+          : Array.isArray((raw as { documents?: unknown[] })?.documents)
+            ? (raw as { documents: unknown[] }).documents
             : [raw];
         try {
           const receipts = docs.map((d: unknown) => firewall.ingestEvidence(d));
-          return sendJson(res, 202, {
+          return respond(202, {
             ingested: receipts.length,
             receipts,
           });
         } catch (err) {
-          return sendJson(res, 400, {
+          return respond(400, {
             error: err instanceof Error ? err.message : String(err),
           });
         }
       }
 
       if (method === "POST" && url.pathname === "/v1/extract") {
-        const rawText = await readBody(req);
         let documents: unknown[] | undefined;
         let seal = false;
-        if (rawText.trim()) {
-          const raw = JSON.parse(rawText);
+        if (rawBody && rawBody.trim()) {
+          const raw = parseJsonBody(rawBody);
           if (Array.isArray(raw)) {
             documents = raw;
           } else {
-            documents = Array.isArray(raw?.documents) ? raw.documents : undefined;
-            seal = Boolean(raw?.seal);
+            documents = Array.isArray((raw as { documents?: unknown[] })?.documents)
+              ? (raw as { documents: unknown[] }).documents
+              : undefined;
+            seal = Boolean((raw as { seal?: unknown }).seal);
           }
         }
         try {
           documents = documents ? await hydratePdfDocuments(documents) : documents;
           const result = await firewall.extractEvidence({ documents, seal });
-          return sendJson(res, 200, result);
+          return respond(200, result);
         } catch (err) {
-          return sendJson(res, 400, {
+          return respond(400, {
             error: err instanceof Error ? err.message : String(err),
           });
         }
       }
 
       if (method === "POST" && url.pathname === "/v1/chat") {
-        const body = JSON.parse(await readBody(req)) as { message?: unknown };
+        const body = parseJsonBody(rawBody ?? "") as { message?: unknown };
         const message = typeof body.message === "string" ? body.message.trim() : "";
         if (!message) {
-          return sendJson(res, 400, { error: "message (string) required" });
+          return respond(400, { error: "message (string) required" });
         }
         if (message.length > 4000) {
-          return sendJson(res, 400, { error: "message too long (max 4000 chars)" });
+          return respond(400, { error: "message too long (max 4000 chars)" });
         }
-        return sendJson(res, 200, firewall.chat(message));
+        return respond(200, firewall.chat(message));
       }
 
       if (method === "GET" && url.pathname === "/v1/findings") {
@@ -341,11 +440,11 @@ export function startServer(firewall: FraudFirewall): {
           readJson<unknown[]>(findingsPath(config, "contradictions.json")) ?? [];
         const manifest = readJson<unknown>(findingsPath(config, "manifest.json"));
         const findings_json = readJson<unknown>(findingsPath(config, "findings.json"));
-        return sendJson(res, 200, { manifest, atoms, contradictions, findings_json });
+        return respond(200, { manifest, atoms, contradictions, findings_json });
       }
 
       if (method === "GET" && url.pathname === "/v1/g3/candidates") {
-        return sendJson(res, 200, { candidates: firewall.listG3Candidates() });
+        return respond(200, { candidates: firewall.listG3Candidates() });
       }
 
       // Rules hub: the manifest every app in the fleet polls. Both the
@@ -356,46 +455,46 @@ export function startServer(firewall: FraudFirewall): {
         (url.pathname === "/api/v1/rules/manifest" || url.pathname === "/v1/rules/manifest")
       ) {
         const manifest = firewall.publishedRulesManifest();
-        if (!manifest) return sendJson(res, 404, { error: "no rule package published yet" });
-        return sendJson(res, 200, manifest);
+        if (!manifest) return respond(404, { error: "no rule package published yet" });
+        return respond(200, manifest);
       }
 
       if (method === "POST" && url.pathname === "/v1/rules/publish") {
         const outcome = await firewall.publishRules();
-        return sendJson(res, outcome.published ? 200 : 409, outcome);
+        return respond(outcome.published ? 200 : 409, outcome);
       }
 
       if (method === "POST" && url.pathname === "/v1/g3/promote") {
-        const body = JSON.parse((await readBody(req)) || "{}") as {
+        const body = parseJsonBody(rawBody || "{}") as {
           candidate_id?: string;
           method?: string;
         };
         if (!body.candidate_id) {
-          return sendJson(res, 400, { error: "candidate_id is required" });
+          return respond(400, { error: "candidate_id is required" });
         }
         try {
           const promoted = firewall.promoteG3Candidate(body.candidate_id, body.method);
-          return sendJson(res, 200, { promoted });
+          return respond(200, { promoted });
         } catch (err) {
-          return sendJson(res, 400, {
+          return respond(400, {
             error: err instanceof Error ? err.message : String(err),
           });
         }
       }
 
       if (method === "POST" && url.pathname === "/v1/g3/reject") {
-        const body = JSON.parse((await readBody(req)) || "{}") as {
+        const body = parseJsonBody(rawBody || "{}") as {
           candidate_id?: string;
           reason?: string;
         };
         if (!body.candidate_id || !body.reason) {
-          return sendJson(res, 400, { error: "candidate_id and reason are required" });
+          return respond(400, { error: "candidate_id and reason are required" });
         }
         try {
           const rejected = firewall.rejectG3Candidate(body.candidate_id, body.reason);
-          return sendJson(res, 200, { rejected });
+          return respond(200, { rejected });
         } catch (err) {
-          return sendJson(res, 400, {
+          return respond(400, {
             error: err instanceof Error ? err.message : String(err),
           });
         }
@@ -403,9 +502,13 @@ export function startServer(firewall: FraudFirewall): {
 
       if (method === "GET" && url.pathname.startsWith("/v1/sealed/")) {
         const sealId = url.pathname.replace("/v1/sealed/", "");
+        if (!SEAL_ID_PATTERN.test(sealId)) {
+          return respond(400, { error: "Invalid seal ID" });
+        }
         const path = `${config.storage.sealed_dir}/${sealId}.pdf`;
-        if (!existsSync(path)) return notFound(res);
+        if (!existsSync(path)) return respond(404, { error: "Not found" });
         const bytes = readFileSync(path);
+        statusCode = 200;
         res.writeHead(200, {
           "Content-Type": "application/pdf",
           "Content-Disposition": `attachment; filename="${sealId}.pdf"`,
@@ -417,7 +520,7 @@ export function startServer(firewall: FraudFirewall): {
         const start = url.searchParams.get("start_date");
         const end = url.searchParams.get("end_date");
         if (!start || !end) {
-          return sendJson(res, 400, {
+          return respond(400, {
             error: "start_date and end_date required (ISO 8601 format)",
           });
         }
@@ -428,36 +531,23 @@ export function startServer(firewall: FraudFirewall): {
             jurisdiction: url.searchParams.get("jurisdiction") ?? undefined,
             institution: url.searchParams.get("institution") ?? undefined,
           });
-          return sendJson(res, 200, result);
+          return respond(200, result);
         } catch (err) {
-          return sendJson(res, 400, {
+          return respond(400, {
             error: err instanceof Error ? err.message : String(err),
           });
         }
       }
 
-      // Admin API (MVP: simple key-based auth)
+      // Admin API (role >= compliance_officer, enforced by the route table).
       if (url.pathname.startsWith("/api/v1/admin/")) {
-        const adminKey = req.headers["x-admin-key"];
-        const expectedKey = process.env.ADMIN_KEY;
-
-        if (!expectedKey) {
-          return sendJson(res, 500, {
-            error: "Server error: ADMIN_KEY not configured. Set ADMIN_KEY environment variable."
-          });
-        }
-
-        if (adminKey !== expectedKey) {
-          return sendJson(res, 403, { error: "Unauthorized" });
-        }
-
         const admin = new AdminService(config);
 
         if (method === "GET" && url.pathname === "/api/v1/admin/quarterly-report") {
           const start = url.searchParams.get("start_date");
           const end = url.searchParams.get("end_date");
           if (!start || !end) {
-            return sendJson(res, 400, {
+            return respond(400, {
               error: "start_date and end_date required (format: YYYY-MM-DD)",
             });
           }
@@ -467,16 +557,16 @@ export function startServer(firewall: FraudFirewall): {
           const endDate = new Date(end);
 
           if (isNaN(startDate.getTime()) || isNaN(endDate.getTime())) {
-            return sendJson(res, 400, {
+            return respond(400, {
               error: "Invalid date format. Use YYYY-MM-DD (e.g., 2026-07-01)",
             });
           }
 
           try {
             const report = admin.generateQuarterlyReport(startDate, endDate);
-            return sendJson(res, 200, report);
+            return respond(200, report);
           } catch (err) {
-            return sendJson(res, 400, {
+            return respond(400, {
               error: err instanceof Error ? err.message : String(err),
             });
           }
@@ -487,9 +577,9 @@ export function startServer(firewall: FraudFirewall): {
           const weeks = parseInt(url.searchParams.get("weeks") || "12", 10);
           try {
             const trends = admin.getDetectorTrends(detector, weeks);
-            return sendJson(res, 200, { detector, trends });
+            return respond(200, { detector, trends });
           } catch (err) {
-            return sendJson(res, 400, {
+            return respond(400, {
               error: err instanceof Error ? err.message : String(err),
             });
           }
@@ -498,9 +588,9 @@ export function startServer(firewall: FraudFirewall): {
         if (method === "GET" && url.pathname === "/api/v1/admin/false-positive-analysis") {
           try {
             const analysis = admin.getFalsePositiveAnalysis();
-            return sendJson(res, 200, analysis);
+            return respond(200, analysis);
           } catch (err) {
-            return sendJson(res, 400, {
+            return respond(400, {
               error: err instanceof Error ? err.message : String(err),
             });
           }
@@ -510,7 +600,7 @@ export function startServer(firewall: FraudFirewall): {
           const start = url.searchParams.get("start_date");
           const end = url.searchParams.get("end_date");
           if (!start || !end) {
-            return sendJson(res, 400, {
+            return respond(400, {
               error: "start_date and end_date required",
             });
           }
@@ -519,9 +609,9 @@ export function startServer(firewall: FraudFirewall): {
               new Date(start),
               new Date(end)
             );
-            return sendJson(res, 200, analysis);
+            return respond(200, analysis);
           } catch (err) {
-            return sendJson(res, 400, {
+            return respond(400, {
               error: err instanceof Error ? err.message : String(err),
             });
           }
@@ -531,7 +621,7 @@ export function startServer(firewall: FraudFirewall): {
           const start = url.searchParams.get("start_date");
           const end = url.searchParams.get("end_date");
           if (!start || !end) {
-            return sendJson(res, 400, {
+            return respond(400, {
               error: "start_date and end_date required",
             });
           }
@@ -543,13 +633,14 @@ export function startServer(firewall: FraudFirewall): {
             const pdfPath = `/tmp/compliance-report-${Date.now()}.pdf`;
             generateComplianceReport(report, pdfPath);
             const pdfBytes = readFileSync(pdfPath);
+            statusCode = 200;
             res.writeHead(200, {
               "Content-Type": "application/pdf",
               "Content-Disposition": `attachment; filename="compliance-report-${report.quarter}.pdf"`,
             });
             return res.end(pdfBytes);
           } catch (err) {
-            return sendJson(res, 400, {
+            return respond(400, {
               error: err instanceof Error ? err.message : String(err),
             });
           }
@@ -559,7 +650,7 @@ export function startServer(firewall: FraudFirewall): {
           const start = url.searchParams.get("start_date");
           const end = url.searchParams.get("end_date");
           if (!start || !end) {
-            return sendJson(res, 400, {
+            return respond(400, {
               error: "start_date and end_date required",
             });
           }
@@ -569,31 +660,54 @@ export function startServer(firewall: FraudFirewall): {
               new Date(end)
             );
             const auditLog = generateAuditLog(report);
+            statusCode = 200;
             res.writeHead(200, {
               "Content-Type": "application/json; charset=utf-8",
               "Content-Disposition": `attachment; filename="audit-log-${report.quarter}.json"`,
             });
             return res.end(auditLog);
           } catch (err) {
-            return sendJson(res, 400, {
+            return respond(400, {
               error: err instanceof Error ? err.message : String(err),
             });
           }
         }
 
-        return notFound(res);
+        return respond(404, { error: "Not found" });
       }
 
       if (method === "GET") {
-        if (serveStatic(res, url.pathname)) return;
-        if (url.pathname !== "/" && serveStatic(res, "/index.html")) return;
+        if (serveStatic(res, url.pathname)) {
+          statusCode = 200;
+          return;
+        }
+        if (url.pathname !== "/" && serveStatic(res, "/index.html")) {
+          statusCode = 200;
+          return;
+        }
       }
 
-      return notFound(res);
+      return respond(404, { error: "Not found" });
     } catch (err) {
+      if (err instanceof HttpError) {
+        return respond(err.status, { error: err.message });
+      }
       const message = err instanceof Error ? err.message : String(err);
       const status = message.includes("PRIVACY VIOLATION") ? 403 : 500;
-      return sendJson(res, status, { error: message });
+      return respond(status, { error: message });
+    } finally {
+      try {
+        appendApiAudit(config, {
+          key_id: auth?.keyId ?? null,
+          role: auth?.role ?? null,
+          method,
+          path: url.pathname,
+          status: statusCode,
+          body_sha512: sha512Hex(rawBody),
+        });
+      } catch {
+        // Audit logging must never break request handling.
+      }
     }
   });
 
