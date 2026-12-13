@@ -167,20 +167,20 @@
 | 9.2 | Unit tests for pipeline/ | - | firewall engine, rules engine |
 | 9.3 | Unit tests for sealing | - | PDF sealing, hash generation |
 | 9.4 | Unit tests for engine/ | ~ | 16 detectors, calibrator, semantic analyzer — v5.3.1c |
-| 9.5 | Determinism tests | - | Same input = same output, every time |
+| 9.5 | Determinism tests | + | tests/e2e.test.ts — two demo runs, identical detection output |
 | 9.6 | Constitutional compliance tests | - | All outputs pass Constitution validation |
 | 9.7 | Commission calculation tests | + | 20% calculation verified |
 | 9.8 | Seal credit ledger tests | + | Balance, consume, purchase flows |
-| 9.9 | Privacy wall tests | - | Verum emails never contain evidence |
-| 9.10 | Tamper detection tests | - | Modified seals fail verification |
-| 9.11 | Integration tests (pipeline end-to-end) | - | Transaction -> Alert -> Seal -> Notify |
+| 9.9 | Privacy wall tests | + | tests/privacy.test.ts + transport layer in tests/smtp.test.ts |
+| 9.10 | Tamper detection tests | + | tests/e2e.test.ts — flipped seal byte → TAMPERED |
+| 9.11 | Integration tests (pipeline end-to-end) | + | tests/e2e.test.ts — full chain incl. Verum email privacy |
 | 9.12 | Load/performance tests | - | Transaction throughput under load |
 | 9.13 | TypeScript type checking | + | `npm run lint` — tsc --noEmit |
 | 9.14 | Mock AI model tests | - | Deterministic mode with fixed outputs |
 | 9.15 | Agent deployment tests | - | Mistral agent creation, mission, reporting |
-| 9.16 | Notification delivery tests | - | Email rendering, SMTP mock |
+| 9.16 | Notification delivery tests | + | tests/smtp.test.ts — fake SMTP server + dead-letter |
 
-**Category 9: 4/16 complete (25%)**
+**Category 9: 10/16 complete (63%)**
 
 ---
 
@@ -189,17 +189,17 @@
 | Category | Complete | Total | Percentage |
 |----------|----------|-------|------------|
 | 1. Core Engine | 11 | 11 | 100% |
-| 2. AI Integration | 5 | 10 | 50% |
-| 3. Sealing Service | 4 | 8 | 50% |
-| 4. Notification System | 4 | 7 | 57% |
-| 5. Commission System | 4 | 6 | 67% |
-| 6. API & Web UI | 6 | 12 | 50% |
-| 7. Docker & Deployment | 3 | 8 | 38% |
+| 2. AI Integration | 6 | 10 | 60% |
+| 3. Sealing Service | 5 | 8 | 63% |
+| 4. Notification System | 7 | 7 | 100% |
+| 5. Commission System | 5 | 6 | 83% |
+| 6. API & Web UI | 9 | 12 | 75% |
+| 7. Docker & Deployment | 5 | 8 | 63% |
 | 8. Documentation | 8 | 8 | 100% |
-| 9. Testing | 4 | 16 | 25% |
-| **TOTAL** | **49** | **86** | **57%** |
+| 9. Testing | 10 | 16 | 63% |
+| **TOTAL** | **66** | **86** | **77%** |
 
 ---
 
 *Engine: v5.3.1c | Constitution: v6.0 Final | Seal: VO-CE-v531c-DIGSIM-20260713*
-*Last updated: 2026-07-13. Update this file as features are completed.*
+*Last updated: 2026-12-14. Update this file as features are completed.*

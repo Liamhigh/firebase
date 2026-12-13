@@ -245,7 +245,8 @@ export class MistralAgentPool {
           .map((t) => t.txn_id),
       }));
     }
-    // CommunicationAudit — placeholder offline heuristic
+    // CommunicationAudit — deterministic offline fallback; replaced by real
+    // Mistral inference when VO_LLAMA_URL_MISTRAL is configured.
     return txns.some((t) => t.metadata?.internal_note)
       ? [
           {
