@@ -196,7 +196,7 @@ Type=simple
 User=${SERVICE_USER}
 WorkingDirectory=${INSTALL_DIR}/app
 EnvironmentFile=${INSTALL_DIR}/.env
-ExecStart=/usr/bin/node dist/index.js
+ExecStart=/usr/bin/node dist/cli.js serve
 Restart=on-failure
 RestartSec=10
 StandardOutput=journal
@@ -215,10 +215,10 @@ echo ""
 echo -e "${BLUE}[10/10] Verifying installation...${NC}"
 
 # Check application files
-if [ -f "${INSTALL_DIR}/app/dist/index.js" ]; then
+if [ -f "${INSTALL_DIR}/app/dist/cli.js" ]; then
   print_success "Application files verified"
 else
-  print_warning "Application binary not found at ${INSTALL_DIR}/app/dist/index.js"
+  print_warning "Application binary not found at ${INSTALL_DIR}/app/dist/cli.js"
 fi
 
 # Check vault directory
