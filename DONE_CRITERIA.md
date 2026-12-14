@@ -105,7 +105,7 @@
 - Contradiction matrix is properly formatted
 - Court-Ready Declaration includes triple verification panel
 
-**Current Status:** NOT MET — Report format spec exists, generation not implemented
+**Current Status:** PARTIALLY MET — buildCourtReadyReport emits all 19 canonical sections in order (validated by validateReportSections, sealed into the PDF); live Gemma 3 narrative embedded when its server is up. Court-Ready Declaration carries the triple-verification panel
 
 ---
 
@@ -164,12 +164,12 @@
 | 4 | SMTP Email Delivery | NOT MET |
 | 5 | API Authentication | NOT MET |
 | 6 | 90% Test Coverage | NOT MET |
-| 7 | Forensic Report Generation | NOT MET |
+| 7 | Forensic Report Generation | PARTIALLY MET |
 | 8 | Seal Credit System | PARTIALLY MET |
 | 9 | Performance Benchmarks | NOT MET |
 | 10 | Docker Production Deployment | PARTIALLY MET |
 
-**Current Score: 0/10 fully met, 2/10 partially met**
+**Current Score: 0/10 fully met, 3/10 partially met**
 
 ---
 
