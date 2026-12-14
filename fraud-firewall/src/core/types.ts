@@ -227,6 +227,21 @@ export interface FirewallConfig {
      * Production deployments should pin exact origins.
      */
     cors_allowed_origins?: string[];
+    /** Per-API-key token bucket limits. Defaults applied when omitted. */
+    rate_limit?: {
+      requests_per_minute: number;
+      burst: number;
+    };
+  };
+  /** SMTP delivery for the email outbox. Password is read from env only. */
+  smtp?: {
+    enabled: boolean;
+    host: string;
+    port: number;
+    user: string;
+    /** Name of the env var holding the SMTP password — never stored in config. */
+    password_env: string;
+    minVersion: string;
   };
 }
 

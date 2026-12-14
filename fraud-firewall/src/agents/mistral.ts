@@ -47,6 +47,28 @@ const CONSTRAINTS = [
   "AUTO_ESCALATE_CRITICAL",
 ] as const;
 
+const AGENT_CONCURRENCY_LIMIT = 3;
+const AGENT_TIMEOUT_MS = 10_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    const timer = setTimeout(
+      () => rejectPromise(new Error(`Agent timed out after ${ms}ms`)),
+      ms,
+    );
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolvePromise(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        rejectPromise(err);
+      },
+    );
+  });
+}
+
 /**
  * Mistral Instruct fraud agent deployment (Constitution-bound).
  * Agents are read-only investigators that return signals + audit logs.
@@ -160,11 +182,31 @@ export class MistralAgentPool {
     return [...this.agents];
   }
 
+  /**
+   * Run agents through a small concurrency pool: at most
+   * AGENT_CONCURRENCY_LIMIT agents at once, each with a hard timeout of
+   * AGENT_TIMEOUT_MS. An agent that times out or throws contributes no
+   * signals but never stalls the rest of the pool.
+   */
   async deployAll(): Promise<DetectionSignal[]> {
     const results: DetectionSignal[] = [];
-    for (const agent of this.agents) {
-      results.push(...(await agent.deploy()));
-    }
+    const queue = [...this.agents];
+    const workers = Array.from(
+      { length: Math.min(AGENT_CONCURRENCY_LIMIT, queue.length) },
+      async () => {
+        while (queue.length > 0) {
+          const agent = queue.shift();
+          if (!agent) return;
+          try {
+            const signals = await withTimeout(agent.deploy(), AGENT_TIMEOUT_MS);
+            results.push(...signals);
+          } catch {
+            // Agent timeout/failure: skip, keep the pool moving.
+          }
+        }
+      },
+    );
+    await Promise.all(workers);
     return results;
   }
 
@@ -203,7 +245,8 @@ export class MistralAgentPool {
           .map((t) => t.txn_id),
       }));
     }
-    // CommunicationAudit — placeholder offline heuristic
+    // CommunicationAudit — deterministic offline fallback; replaced by real
+    // Mistral inference when VO_LLAMA_URL_MISTRAL is configured.
     return txns.some((t) => t.metadata?.internal_note)
       ? [
           {

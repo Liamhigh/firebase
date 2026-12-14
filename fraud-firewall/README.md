@@ -1,6 +1,6 @@
 # Verum Omnis Guardian Fraud Firewall
 
-Enterprise on-premise fraud detection package per **VO-FIREWALL-SPEC-5.2.7-2026**, governed by Constitution **v5.2.7**.
+Enterprise on-premise fraud detection package per **VO-FIREWALL-SPEC-5.2.7-2026**, governed by Constitution **v6.0.0**.
 
 Banks install this on their own infrastructure. Four AI roles (Gemma 4, Phi-3, Mistral Instruct, Gemma 3) monitor transactions, hunt fraud, triple-verify alerts, seal evidence (SHA-512 + OpenTimestamps), and email:
 
@@ -104,7 +104,7 @@ Default `ai.mode` is `deterministic`: Constitution-bound offline heuristics that
 ## Spec references
 
 - `VO-FIREWALL-SPEC-5.2.7-2026` — Guardian Fraud Firewall Enterprise Technical Specification  
-- Constitution v5.2.7 — embedded at `src/constitution/v5.2.7.json`  
+- Constitution v6.0.0 — embedded at `src/constitution/v6.0.0.json`  
 
 Verum Omnis — AI Forensics for Truth  
 licensing@verumglobal.foundation

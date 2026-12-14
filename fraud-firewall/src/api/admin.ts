@@ -54,6 +54,7 @@ export interface QuarterlyEvolution {
     novel_patterns_discovered: number;
     detector_adjustments_approved: number;
     blockchain_anchors_confirmed: number;
+    blockchain_anchors_pending: number;
   };
   detector_performance: Record<string, DetectorMetrics>;
   novel_patterns: NovelPattern[];
@@ -120,7 +121,7 @@ export class AdminService {
         false_positive_rate: Math.round(falsePositiveRate * 10000) / 10000,
         novel_patterns_discovered: novelPatterns.filter((p) => p.status === "PENDING_REVIEW").length,
         detector_adjustments_approved: detectorAdjustments.filter((a) => a.status === "LIVE").length,
-        blockchain_anchors_confirmed: this.countBlockchainConfirmed(alerts),
+        ...this.countBlockchainAnchors(alerts),
       },
       detector_performance: detectorPerformance,
       novel_patterns: novelPatterns,
@@ -144,14 +145,14 @@ export class AdminService {
     status: string;
     fraud_type: string;
     timestamp: string;
-    seal?: { seal_id?: string };
+    seal?: { seal_id?: string; blockchain?: { status?: string } };
   }> {
     const alerts: Array<{
       alert_id: string;
       status: string;
       fraud_type: string;
       timestamp: string;
-      seal?: { seal_id?: string };
+      seal?: { seal_id?: string; blockchain?: { status?: string } };
     }> = [];
     const alertsDir = this.config.storage.alerts_dir;
 
@@ -171,7 +172,7 @@ export class AdminService {
           status?: string;
           fraud_type?: string;
           timestamp?: string;
-          seal?: { seal_id?: string };
+          seal?: { seal_id?: string; blockchain?: { status?: string } };
         };
 
         const timestamp = alert.timestamp;
@@ -233,27 +234,11 @@ export class AdminService {
   private extractNovelPatterns(
     alerts: Array<{ alert_id: string }>
   ): NovelPattern[] {
-    // For MVP, return hardcoded examples + any tagged patterns
-    const patterns: NovelPattern[] = [];
-
-    // Check vault for novel pattern flags
-    // TODO: Implement pattern flagging in detector
-    if (alerts.length > 50) {
-      patterns.push({
-        pattern_id: `NP-${new Date().toISOString().split("T")[0]}-001`,
-        name: "Cross-Border Rapid Liquidation",
-        description:
-          "Large transfer out, immediate micro-transfers back in different currency",
-        discovered_date: new Date().toISOString().split("T")[0],
-        occurrences: Math.floor(alerts.length * 0.05),
-        recommended_detector: "LAYERING_VARIANT",
-        confidence: "HIGH",
-        status: "PENDING_REVIEW",
-        approved: false,
-      });
-    }
-
-    return patterns;
+    // Only patterns the detector actually flagged may be reported — a
+    // forensic product must never invent findings. The detector does not
+    // flag novel patterns yet, so this is an honest empty list.
+    void alerts;
+    return [];
   }
 
   private loadDetectorAdjustments(): DetectorAdjustment[] {
@@ -266,18 +251,25 @@ export class AdminService {
     return [];
   }
 
-  private countBlockchainConfirmed(
-    alerts: Array<{ seal?: { seal_id?: string } }>
-  ): number {
-    let count = 0;
+  /**
+   * Count only seals whose OpenTimestamps anchor status is CONFIRMED;
+   * pending seals are reported separately. A seal is never counted as
+   * confirmed without a real attestation status.
+   */
+  private countBlockchainAnchors(
+    alerts: Array<{ seal?: { seal_id?: string; blockchain?: { status?: string } } }>
+  ): { blockchain_anchors_confirmed: number; blockchain_anchors_pending: number } {
+    let blockchain_anchors_confirmed = 0;
+    let blockchain_anchors_pending = 0;
     for (const alert of alerts) {
-      if (alert.seal?.seal_id) {
-        // Check if seal has blockchain confirmation
-        // TODO: Implement blockchain status check
-        count++;
+      const status = alert.seal?.blockchain?.status;
+      if (status === "CONFIRMED") {
+        blockchain_anchors_confirmed++;
+      } else if (alert.seal?.seal_id) {
+        blockchain_anchors_pending++;
       }
     }
-    return count;
+    return { blockchain_anchors_confirmed, blockchain_anchors_pending };
   }
 
   private getQuarter(date: Date): string {

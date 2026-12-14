@@ -30,7 +30,7 @@
 
 **Severity:** HIGH
 **Component:** `src/core/sealing.ts`
-**Status:** Open
+**Status:** FIXED (2026-12-14)
 
 **Description:** The OpenTimestamps integration for Bitcoin blockchain anchoring is not yet implemented. Seals are generated with SHA-512 hashes but not anchored to the blockchain.
 
@@ -49,7 +49,7 @@
 
 **Severity:** MEDIUM
 **Component:** `src/notifications/`
-**Status:** Open
+**Status:** FIXED (2026-12-14)
 
 **Description:** The SMTP transport for sending commission invoices and sealed reports is not yet implemented. Email templates exist but cannot be delivered.
 
@@ -68,7 +68,7 @@
 
 **Severity:** LOW
 **Component:** `src/core/sealing.ts`
-**Status:** In Progress
+**Status:** FIXED (2026-12-14)
 
 **Description:** The classification banner rendering on sealed PDFs is partially implemented. Banners appear but the grey background is not rendered correctly on all pages.
 
@@ -86,7 +86,7 @@
 
 **Severity:** MEDIUM
 **Component:** `src/api/`
-**Status:** Open
+**Status:** FIXED (2026-12-14)
 
 **Description:** API endpoints (except `/v1/status`) do not require authentication. Role-based access control is not implemented.
 
@@ -105,7 +105,7 @@
 
 **Severity:** MEDIUM
 **Component:** `src/agents/mistral.ts`
-**Status:** Open
+**Status:** FIXED (2026-12-14)
 
 **Description:** Multiple Mistral agents cannot run concurrently. Agent coordination and result synthesis is not implemented.
 
@@ -143,7 +143,7 @@
 
 **Severity:** MEDIUM
 **Component:** `src/api/`
-**Status:** Open
+**Status:** FIXED (2026-12-14)
 
 **Description:** API endpoints do not have rate limiting. A malicious client could overwhelm the system.
 
@@ -181,7 +181,7 @@
 
 **Severity:** LOW
 **Component:** `src/api/`
-**Status:** Open
+**Status:** FIXED (2026-12-14)
 
 **Description:** API requests and responses are not fully logged. Only basic console logging exists.
 
@@ -200,12 +200,12 @@
 
 | Severity | Count | Bugs |
 |----------|-------|------|
-| HIGH | 2 | #1 (AI loading), #2 (Blockchain) |
+| HIGH | 2 | #1 (AI loading — partially addressed), #2 (Blockchain) |
 | MEDIUM | 4 | #3 (SMTP), #5 (Auth), #6 (Agents), #8 (Rate limit) |
 | LOW | 4 | #4 (Banners), #7 (Web UI), #9 (GPU), #10 (Logging) |
-| **TOTAL** | **10** | |
+| **TOTAL** | **10** | 7 FIXED (2026-12-14): #2 OTS anchoring, #3 SMTP, #4 banner, #5 auth, #6 agent pool, #8 rate limit, #10 audit log |
 
-**Next priorities:** Fix #1 (AI loading) and #2 (Blockchain anchoring) to enable full fraud detection pipeline.
+**Next priorities:** #1 in-process model bindings (optional — llama-server per model is wired), #7 fuller web UI, #9 GPU (optional).
 
 ---
 

@@ -190,12 +190,14 @@ export class DocumentSealingService {
     cover.drawRectangle({ x: 0, y: pageHeight - 72, width: pageWidth, height: 72, color: navy2 });
     cover.drawRectangle({ x: 0, y: pageHeight - 76, width: pageWidth, height: 4, color: blue });
     cover.drawRectangle({ x: 0, y: 0, width: 6, height: pageHeight, color: blue });
+    const bannerGrey = rgb(0.45, 0.47, 0.5);
+    cover.drawRectangle({ x: 0, y: pageHeight - 60, width: pageWidth, height: 60, color: bannerGrey });
     cover.drawText(classification, {
       x: margin,
-      y: pageHeight - 46,
+      y: pageHeight - 38,
       size: 11,
       font: bold,
-      color: gold,
+      color: navy,
     });
 
     let cy = pageHeight - 250;
@@ -267,6 +269,15 @@ export class DocumentSealingService {
     const startPage = (): void => {
       page = doc.addPage([pageWidth, pageHeight]);
       const pageNo = contentPages.length + 2;
+      const bannerGrey = rgb(0.78, 0.79, 0.81);
+      page.drawRectangle({ x: 0, y: pageHeight - 34, width: pageWidth, height: 34, color: bannerGrey });
+      page.drawText(classification, {
+        x: margin,
+        y: pageHeight - 23,
+        size: 9,
+        font: bold,
+        color: rgb(0.16, 0.17, 0.2),
+      });
       page.drawText(`${headerSubject} | Forensic Report ${params.documentReference}`, {
         x: margin,
         y: pageHeight - 52,

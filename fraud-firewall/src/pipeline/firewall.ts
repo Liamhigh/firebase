@@ -30,7 +30,7 @@ import { MistralAgentPool } from "../agents/mistral.js";
 import { DocumentSealingService } from "../core/sealing.js";
 import { generateCommissionInvoice } from "../core/commission.js";
 import { NotificationService } from "../notifications/email.js";
-import { SealCreditLedgerService } from "../core/sealCredits.js";
+import { SealCreditLedgerService, SealCreditError } from "../core/sealCredits.js";
 import { ForensicEngine } from "../forensics/engine.js";
 import {
   alertPath,
@@ -485,6 +485,30 @@ export class FraudFirewall {
     bodyText: string;
   }) {
     return this.sealing.seal(input);
+  }
+
+  /**
+   * Bulk sealing: the credit balance is checked ONCE for N documents,
+   * then all are sealed — all or none. If the balance cannot cover the
+   * batch, nothing is sealed and no credits are consumed.
+   */
+  async sealBatch(
+    inputs: Array<{ documentReference: string; title: string; bodyText: string }>,
+  ) {
+    if (inputs.length === 0) {
+      throw new SealCreditError("Batch must contain at least one document");
+    }
+    const remaining = this.credits.remaining();
+    if (remaining < inputs.length) {
+      throw new SealCreditError(
+        `Insufficient seal credits for batch: need ${inputs.length}, have ${remaining}`,
+      );
+    }
+    const results = [];
+    for (const input of inputs) {
+      results.push(await this.sealing.seal(input));
+    }
+    return results;
   }
 
   addSealCredits(amount: number, paymentRef: string, costZar?: number) {

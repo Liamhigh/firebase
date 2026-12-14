@@ -389,10 +389,24 @@ export async function checkForRuleUpdate(
 ): Promise<RuleUpdateOutcome> {
   const log = options.log ?? (() => undefined);
   const key = options.publicKeyDerB64 ?? VO_RULES_PUBLIC_KEY_DER_B64;
-  const url =
-    options.manifestUrl ??
-    process.env[RULE_MANIFEST_URL_ENV] ??
-    DEFAULT_RULE_MANIFEST_URL;
+  const envUrl = process.env[RULE_MANIFEST_URL_ENV];
+  if (!options.manifestUrl && envUrl === "off") {
+    // On-premise privacy: the bank opted out of fetching the remote rule
+    // manifest. The last verified cache (if any) stays authoritative.
+    const cachedEarly = loadCachedRules(options.cachePath, key);
+    return cachedEarly
+      ? {
+          kind: "cached",
+          version: cachedEarly.version,
+          package: cachedEarly.package,
+          reason: "rule manifest fetching disabled (VO_RULE_MANIFEST_URL=off)",
+        }
+      : {
+          kind: "none",
+          reason: "rule manifest fetching disabled (VO_RULE_MANIFEST_URL=off)",
+        };
+  }
+  const url = options.manifestUrl ?? envUrl ?? DEFAULT_RULE_MANIFEST_URL;
   const fetcher = options.fetcher ?? defaultRuleManifestFetcher;
   const timeoutMs = options.timeoutMs ?? DEFAULT_RULE_UPDATE_TIMEOUT_MS;
   const now = options.now ?? (() => new Date());
