@@ -1,10 +1,15 @@
+import { z } from "zod";
 import { systemPromptFor, loadConstitution } from "../core/constitution.js";
 import type { LlamaLike } from "./llamaClient.js";
-import type {
-  Confidence,
-  DetectionSignal,
-  Transaction,
-  VerificationVote,
+import { logModelExchange } from "./audit.js";
+import {
+  ConfidenceSchema,
+  FraudTypeSchema,
+  type Confidence,
+  type DetectionSignal,
+  type FirewallConfig,
+  type Transaction,
+  type VerificationVote,
 } from "../core/types.js";
 
 export interface ModelContext {
@@ -15,18 +20,38 @@ export interface ModelContext {
   jurisdiction: string;
 }
 
+export interface ModelRuntimeOptions {
+  /** Per-model llama-server client; when unset/unavailable the model falls back to deterministic heuristics. */
+  llama?: LlamaLike | null;
+  config?: FirewallConfig;
+}
+
 /**
  * Offline-first AI adapters.
  * Default mode is deterministic forensic heuristics bound by Constitution prompts.
- * Swap `analyze` implementations for local Gemma/Phi/Mistral runtimes without
- * changing the pipeline contract.
+ * When a per-model llama.cpp runtime is configured, the *Live methods use real
+ * inference; every exchange is logged to ai-audit.jsonl with SHA-512 hashes of
+ * prompt and output, and any failure falls back to the deterministic path.
  */
 export abstract class ConstitutionalModel {
   abstract readonly name: string;
   abstract readonly role: string;
 
+  constructor(protected readonly runtime: ModelRuntimeOptions = {}) {}
+
   protected prompt(): string {
     return systemPromptFor(this.name.toLowerCase().replace(/[^a-z0-9]/g, ""), loadConstitution());
+  }
+
+  /** Real inference via this model's llama-server, audited; null when unavailable/failed. */
+  protected async generateAudited(prompt: string, maxTokens = 1024): Promise<string | null> {
+    const llama = this.runtime.llama ?? null;
+    if (!llama || !llama.enabled() || !(await llama.available())) return null;
+    const output = await llama.generate(prompt, { maxTokens });
+    if (this.runtime.config) {
+      logModelExchange(this.runtime.config, this.name, prompt, output);
+    }
+    return output;
   }
 
   abstract analyze(ctx: ModelContext): DetectionSignal[];
@@ -103,6 +128,36 @@ export class Gemma4Monitor extends ConstitutionalModel {
     }
 
     return out;
+  }
+
+  /**
+   * Live pattern scoring against this model's llama-server. The model must
+   * answer with a JSON array of signals; anything unparseable or invalid
+   * falls back to the deterministic analyze().
+   */
+  async analyzeLive(ctx: ModelContext): Promise<DetectionSignal[]> {
+    const prompt = [
+      this.prompt(),
+      "",
+      "Score fraud patterns in the transactions below. Respond with ONLY a JSON array",
+      'of signals: [{"fraud_type": one of IDENTITY_THEFT|ACCOUNT_TAKEOVER|MONEY_LAUNDERING|VELOCITY_ABUSE|GEO_ANOMALY|AMOUNT_ANOMALY|LAYERING|INTERNAL_FRAUD|UNKNOWN,',
+      '"confidence": VERY_HIGH|HIGH|MODERATE|LOW|INSUFFICIENT, "score": 0..1,',
+      '"reasons": string[], "related_txn_ids": string[]}]. Empty array if nothing suspicious.',
+      "",
+      "CONTEXT:",
+      JSON.stringify({
+        institution: ctx.institution,
+        jurisdiction: ctx.jurisdiction,
+        anomaly_score: ctx.anomaly_score,
+        rule_signals: ctx.signals,
+        transactions: ctx.transactions,
+      }),
+    ].join("\n");
+    const output = await this.generateAudited(prompt, 2048);
+    if (!output) return this.analyze(ctx);
+    const parsed = LiveSignalsSchema.safeParse(extractJson(output));
+    if (!parsed.success) return this.analyze(ctx);
+    return parsed.data.map((s) => ({ ...s, source: "Gemma4 (live)" }));
   }
 
   verify(ctx: ModelContext, proposed: DetectionSignal[]): VerificationVote {
@@ -243,6 +298,37 @@ export class Phi3Legal extends ConstitutionalModel {
     };
   }
 
+  /**
+   * Live legal analysis of a confirmed alert. The model must answer with a
+   * JSON vote {vote, confidence, rationale}; invalid output falls back to the
+   * deterministic verify().
+   */
+  async verifyLive(
+    ctx: ModelContext,
+    proposed: DetectionSignal[],
+  ): Promise<VerificationVote> {
+    const prompt = [
+      this.prompt(),
+      "",
+      "Perform legal analysis of the proposed fraud alert. Respond with ONLY a JSON object",
+      '{"vote": CONCURS|DISSENTS|ABSTAIN, "confidence": VERY_HIGH|HIGH|MODERATE|LOW|INSUFFICIENT,',
+      '"rationale": string, "checks": string[]}.',
+      "",
+      "JURISDICTION:",
+      ctx.jurisdiction,
+      "APPLICABLE LAWS:",
+      ...this.applicableLaws(proposed[0]?.fraud_type ?? "UNKNOWN", ctx.jurisdiction),
+      "",
+      "ALERT:",
+      JSON.stringify({ anomaly_score: ctx.anomaly_score, signals: proposed }),
+    ].join("\n");
+    const output = await this.generateAudited(prompt, 1024);
+    if (!output) return this.verify(ctx, proposed);
+    const parsed = LiveVoteSchema.safeParse(extractJson(output));
+    if (!parsed.success) return this.verify(ctx, proposed);
+    return { model: this.name, ...parsed.data };
+  }
+
   applicableLaws(fraudType: string, jurisdiction: string): string[] {
     const j = jurisdiction.toUpperCase();
     const base: Record<string, string[]> = {
@@ -318,6 +404,37 @@ export class NineBrainEngine extends ConstitutionalModel {
         : "Blocking contradictions prevent confirmation — escalate to human review",
       checks: ["contradictions", "anomalies", "financial_brain"],
     };
+  }
+}
+
+const LiveSignalSchema = z.object({
+  fraud_type: FraudTypeSchema,
+  confidence: ConfidenceSchema,
+  score: z.number().min(0).max(1),
+  reasons: z.array(z.string()),
+  related_txn_ids: z.array(z.string()),
+});
+const LiveSignalsSchema = z.array(LiveSignalSchema);
+
+const LiveVoteSchema = z.object({
+  vote: z.enum(["CONCURS", "DISSENTS", "ABSTAIN"]),
+  confidence: ConfidenceSchema,
+  rationale: z.string(),
+  checks: z.array(z.string()).default([]),
+});
+
+/** Pull the first JSON value (array or object) out of free-form model output. */
+function extractJson(text: string): unknown {
+  const start = text.search(/[[{]/);
+  if (start < 0) return null;
+  const open = text[start];
+  const close = open === "[" ? "]" : "}";
+  const end = text.lastIndexOf(close);
+  if (end <= start) return null;
+  try {
+    return JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return null;
   }
 }
 

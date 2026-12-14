@@ -1,6 +1,12 @@
 import { runtimeId, sha512, stableStringify } from "../core/crypto.js";
+import { z } from "zod";
 import { systemPromptFor, loadConstitution } from "../core/constitution.js";
-import type {
+import type { LlamaLike } from "../ai/llamaClient.js";
+import { logModelExchange } from "../ai/audit.js";
+import {
+  ConfidenceSchema,
+  FraudTypeSchema,
+  type
   AuditLogEntry,
   Confidence,
   DetectionSignal,
@@ -80,6 +86,7 @@ export class MistralAgentPool {
   constructor(
     private readonly config: FirewallConfig,
     private readonly getTransactions: () => Transaction[],
+    private readonly llama: LlamaLike | null = null,
   ) {}
 
   configureDefaultPool(): this {
@@ -115,7 +122,7 @@ export class MistralAgentPool {
       async deploy() {
         void systemPromptFor("mistral", loadConstitution());
         const txns = pool.getTransactions();
-        const signals = pool.hunt(name, txns);
+        const signals = await pool.hunt(name, txns);
         for (const signal of signals) {
           pool.audit({
             ai_model: "Mistral Instruct",
@@ -210,7 +217,57 @@ export class MistralAgentPool {
     return results;
   }
 
-  private hunt(name: AgentName, txns: Transaction[]): DetectionSignal[] {
+  private async hunt(name: AgentName, txns: Transaction[]): Promise<DetectionSignal[]> {
+    if (name === "CommunicationAudit") {
+      const live = await this.huntLive(txns);
+      if (live) return live;
+    }
+    return this.huntDeterministic(name, txns);
+  }
+
+  /**
+   * Live CommunicationAudit via this pool's Mistral llama-server. Validated
+   * JSON signals only; any failure falls back to the deterministic heuristic.
+   */
+  private async huntLive(txns: Transaction[]): Promise<DetectionSignal[] | null> {
+    if (!this.llama || !this.llama.enabled() || !(await this.llama.available())) return null;
+    const prompt = [
+      systemPromptFor("mistral", loadConstitution()),
+      "",
+      "Audit communications metadata for internal-fraud indicators. Respond with ONLY a JSON",
+      'array of signals: [{"fraud_type": ..., "confidence": VERY_HIGH|HIGH|MODERATE|LOW|INSUFFICIENT,',
+      '"score": 0..1, "reasons": string[], "related_txn_ids": string[]}]. Empty array if none.',
+      "",
+      "TRANSACTIONS:",
+      JSON.stringify(txns),
+    ].join("\n");
+    const output = await this.llama.generate(prompt, { maxTokens: 1024 });
+    logModelExchange(this.config, "Mistral (live)", prompt, output);
+    if (!output) return null;
+    const start = output.search(/\[/);
+    const end = output.lastIndexOf("]");
+    if (start < 0 || end <= start) return null;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(output.slice(start, end + 1));
+    } catch {
+      return null;
+    }
+    const schema = z.array(
+      z.object({
+        fraud_type: FraudTypeSchema,
+        confidence: ConfidenceSchema,
+        score: z.number().min(0).max(1),
+        reasons: z.array(z.string()),
+        related_txn_ids: z.array(z.string()),
+      }),
+    );
+    const result = schema.safeParse(parsed);
+    if (!result.success) return null;
+    return result.data.map((s) => ({ ...s, source: "Mistral Agent - CommunicationAudit (live)" }));
+  }
+
+  private huntDeterministic(name: AgentName, txns: Transaction[]): DetectionSignal[] {
     if (name === "TransactionMonitor") {
       return txns
         .filter((t) => t.amount >= this.config.rules.amount_threshold_zar * 0.5)

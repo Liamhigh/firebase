@@ -19,7 +19,7 @@ import {
 } from "../core/ruleUpdate.js";
 import { Gemma3Forensics, Gemma4Monitor, Phi3Legal } from "../ai/models.js";
 import { GuardianChat, type ChatReply } from "../ai/chat.js";
-import { LlamaCppClient, type LlamaLike } from "../ai/llamaClient.js";
+import { LlamaCppClient, llamaClientForModel, type LlamaLike } from "../ai/llamaClient.js";
 import {
   loadPublishedManifest,
   publishRules,
@@ -74,6 +74,10 @@ export interface FraudFirewallOptions {
    * deterministic mode, or a stub in tests.
    */
   llama?: LlamaLike | null;
+  /** Per-model runtime clients (default: from VO_LLAMA_URL_<MODEL> env). */
+  llamaPhi3?: LlamaLike | null;
+  llamaGemma4?: LlamaLike | null;
+  llamaMistral?: LlamaLike | null;
 }
 
 export class FraudFirewall {
@@ -108,16 +112,20 @@ export class FraudFirewall {
     if (options.autoUpdateRules !== false) {
       void this.refreshRulesInBackground(cachePath, options);
     }
-    this.gemma4 = new Gemma4Monitor();
+    // One llama-server per model, each with its own VO_LLAMA_URL_<MODEL>;
+    // every model falls back to deterministic heuristics when its server is down.
+    this.llama = options.llama !== undefined ? options.llama : llamaClientForModel("gemma3");
+    const llamaGemma4 = options.llamaGemma4 ?? llamaClientForModel("gemma4");
+    const llamaPhi3 = options.llamaPhi3 ?? llamaClientForModel("phi3");
+    const llamaMistral = options.llamaMistral ?? llamaClientForModel("mistral");
+    this.gemma4 = new Gemma4Monitor({ llama: llamaGemma4, config });
     this.gemma3 = new Gemma3Forensics();
-    this.phi3 = new Phi3Legal();
-    this.consensus = new TripleAiConsensus();
+    this.phi3 = new Phi3Legal({ llama: llamaPhi3, config });
+    this.consensus = new TripleAiConsensus({ phi3Llama: llamaPhi3, config });
     this.sealing = new DocumentSealingService(config);
     this.notifications = new NotificationService(config);
     this.credits = new SealCreditLedgerService(config);
-    this.agents = new MistralAgentPool(config, () => [...this.buffer]).configureDefaultPool();
-    // One shared Gemma 3 runtime for report narration and the G3 review pass.
-    this.llama = options.llama !== undefined ? options.llama : new LlamaCppClient();
+    this.agents = new MistralAgentPool(config, () => [...this.buffer], llamaMistral).configureDefaultPool();
     this.forensics = new ForensicEngine(config, { llama: this.llama });
   }
 
@@ -262,7 +270,7 @@ export class FraudFirewall {
       jurisdiction: this.config.institution.jurisdiction,
     };
 
-    const gemmaSignals = this.gemma4.analyze(modelCtxBase);
+    const gemmaSignals = await this.gemma4.analyzeLive(modelCtxBase);
     const agentSignals = await this.agents.deployAll();
     const allSignals = [
       ...ruleResult.signals,
@@ -288,7 +296,7 @@ export class FraudFirewall {
       ),
     };
 
-    const verification = this.consensus.verify(ctx, proposed);
+    const verification = await this.consensus.verifyLive(ctx, proposed);
     const now = new Date();
     this.alertSeq += 1;
     this.caseSeq += 1;

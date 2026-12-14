@@ -17,7 +17,7 @@
 - All models produce deterministic output (temperature=0)
 - All system prompts are <= 10 words
 
-**Current Status:** NOT MET — Deterministic mode only
+**Current Status:** PARTIALLY MET — per-model llama-server URLs wired (VO_LLAMA_URL_GEMMA3/_PHI3/_GEMMA4/_MISTRAL); Gemma 4 pattern scoring, Phi-3 legal votes and Mistral CommunicationAudit now use live inference with validated JSON + deterministic fallback; all exchanges hashed into ai-audit.jsonl. In-process GGUF loading still not done
 
 ---
 
@@ -45,7 +45,7 @@
 - No alert is confirmed without consensus
 - Consensus rate > 95% for test dataset
 
-**Current Status:** NOT MET — Deterministic mode bypasses AI
+**Current Status:** PARTIALLY MET — triple consensus runs on every alert; Phi-3 vote is live when its server is configured, otherwise deterministic
 
 ---
 
@@ -158,9 +158,9 @@
 
 | # | Criterion | Status |
 |---|-----------|--------|
-| 1 | AI Model Loading | NOT MET |
+| 1 | AI Model Loading | PARTIALLY MET |
 | 2 | Blockchain Anchoring | NOT MET |
-| 3 | Triple-AI Consensus | NOT MET |
+| 3 | Triple-AI Consensus | PARTIALLY MET |
 | 4 | SMTP Email Delivery | NOT MET |
 | 5 | API Authentication | NOT MET |
 | 6 | 90% Test Coverage | NOT MET |
@@ -169,7 +169,7 @@
 | 9 | Performance Benchmarks | NOT MET |
 | 10 | Docker Production Deployment | PARTIALLY MET |
 
-**Current Score: 0/10 fully met, 2/10 partially met**
+**Current Score: 0/10 fully met, 4/10 partially met**
 
 ---
 
