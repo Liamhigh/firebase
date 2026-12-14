@@ -11,6 +11,7 @@ import {
   makeCaseReference,
 } from "../core/crypto.js";
 import { RuleEngine } from "./rules.js";
+import { buildCourtReadyReport } from "./reportBuilder.js";
 import {
   checkForRuleUpdate,
   loadCachedRules,
@@ -380,18 +381,17 @@ export class FraudFirewall {
       alert.fraud_type,
       this.config.institution.jurisdiction,
     );
-    const reportBody = [
-      alert.evidence_summary,
-      "",
-      "APPLICABLE LAW:",
-      ...laws.map((l) => `- ${l}`),
-      "",
-      "TRIPLE-AI VERIFICATION:",
-      `- Gemma3: ${verification.votes.gemma3.vote}`,
-      `- Phi3: ${verification.votes.phi3.vote}`,
-      `- 9-Brain: ${verification.votes.nine_brain.vote}`,
-      `- Quorum: ${verification.quorum}`,
-    ].join("\n");
+    const reportBody = buildCourtReadyReport({
+      alert,
+      signals: proposed,
+      transactions: txns,
+      contradictions: alert.contradictions,
+      laws,
+      votes: verification.votes,
+      narrative: alert.evidence_summary,
+      institution: this.config.institution.name,
+      jurisdiction: this.config.institution.jurisdiction,
+    });
 
     const sealed = await this.sealing.seal({
       documentReference: `VO-FW-${caseRef}`,
