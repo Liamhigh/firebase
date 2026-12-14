@@ -89,7 +89,7 @@
 - All constitutional tests pass
 - All integration tests pass
 
-**Current Status:** NOT MET — 158 tests pass (auth, e2e, determinism, tamper, SMTP, config) but no coverage tooling/percentage measured
+**Current Status:** PARTIALLY MET — `npm run test:coverage` (node:test built-in) measures 87.4% line coverage across 161 tests; src/core mostly ≥90% (commission 72%, ots 74%, sealCredits 79% below the 90% target)
 
 ---
 
@@ -135,7 +135,7 @@
 - AI model loading: < 30 seconds per model
 - Memory usage: stable over 24-hour test
 
-**Current Status:** NOT MET — No performance tests run
+**Current Status:** PARTIALLY MET — tests/perf.test.ts benchmarks throughput (5k txns), seal latency, and authenticated API latency against the criterion-9 targets; no 24h memory-stability run yet
 
 ---
 
@@ -163,13 +163,13 @@
 | 3 | Triple-AI Consensus | PARTIALLY MET |
 | 4 | SMTP Email Delivery | PARTIALLY MET |
 | 5 | API Authentication | MET |
-| 6 | 90% Test Coverage | NOT MET |
+| 6 | 90% Test Coverage | PARTIALLY MET |
 | 7 | Forensic Report Generation | PARTIALLY MET |
 | 8 | Seal Credit System | MET |
-| 9 | Performance Benchmarks | NOT MET |
+| 9 | Performance Benchmarks | PARTIALLY MET |
 | 10 | Docker Production Deployment | PARTIALLY MET |
 
-**Current Score: 2/10 fully met, 6/10 partially met**
+**Current Score: 2/10 fully met, 8/10 partially met**
 
 ---
 
