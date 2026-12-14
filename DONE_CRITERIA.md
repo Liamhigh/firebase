@@ -3,7 +3,7 @@
 **Document Purpose:** 10 measurable criteria that define "finished." When all 10 are met, the project is complete.
 
 **Version:** 5.2.7
-**Last Updated:** 2026-07-13
+**Last Updated:** 2026-12-14
 
 ---
 
@@ -17,7 +17,7 @@
 - All models produce deterministic output (temperature=0)
 - All system prompts are <= 10 words
 
-**Current Status:** NOT MET — Deterministic mode only
+**Current Status:** PARTIALLY MET — per-model llama-server URLs wired (VO_LLAMA_URL_GEMMA3/_PHI3/_GEMMA4/_MISTRAL) and probed by `npm run verify-models`; Gemma 3 has a live path, others fall back to deterministic until their server is configured
 
 ---
 
@@ -31,7 +31,7 @@
 - Verification queries the blockchain and returns VERIFIED
 - Tampered seals return TAMPERED
 
-**Current Status:** NOT MET — SHA-512 only, no blockchain
+**Current Status:** PARTIALLY MET — OpenTimestamps submission implemented (offline/live modes via ANCHOR_MODE), tamper detection tested (TAMPERED verdict); block height stored only after a real confirmation
 
 ---
 
@@ -45,7 +45,7 @@
 - No alert is confirmed without consensus
 - Consensus rate > 95% for test dataset
 
-**Current Status:** NOT MET — Deterministic mode bypasses AI
+**Current Status:** PARTIALLY MET — triple-AI consensus runs on every alert (deterministic votes); live per-model votes land when llama servers are configured
 
 ---
 
@@ -60,7 +60,7 @@
 - Bank email contains full sealed PDF
 - Delivery confirmation is logged
 
-**Current Status:** NOT MET — Templates exist, SMTP not connected
+**Current Status:** PARTIALLY MET — SMTP outbox implemented (nodemailer, TLS 1.3 min, 1m/5m/30m/2h retries, dead-letter + alert), tested against a fake SMTP server; Verum privacy enforced at transport layer. Not yet proven against a real inbox
 
 ---
 
@@ -74,7 +74,7 @@
 - Rate limiting enforced per institution
 - Auth bypass is impossible (enforced in code)
 
-**Current Status:** NOT MET — No auth implemented
+**Current Status:** MET — SHA-512-hashed API keys with roles, timingSafeEqual, 401/403 matrix tested, per-key rate limiting (429 + Retry-After), daily api-audit.jsonl
 
 ---
 
@@ -89,7 +89,7 @@
 - All constitutional tests pass
 - All integration tests pass
 
-**Current Status:** NOT MET — ~30% coverage currently
+**Current Status:** NOT MET — 158 tests pass (auth, e2e, determinism, tamper, SMTP, config) but no coverage tooling/percentage measured
 
 ---
 
@@ -120,7 +120,7 @@
 - Ledger is AI-maintained and auditable
 - Insufficient credits reject seal operation
 
-**Current Status:** PARTIALLY MET — Core logic works, purchase flow incomplete
+**Current Status:** MET — purchase/consume/low-balance/insufficient-credit paths tested; bulk sealing checks balance once for N documents
 
 ---
 
@@ -150,7 +150,7 @@
 - Volume mounts persist vault and config
 - Container restarts cleanly without data loss
 
-**Current Status:** PARTIALLY MET — Docker builds, GPU support missing
+**Current Status:** PARTIALLY MET — Dockerfile fixed (npm ci, scripts/, poppler+tesseract), compose healthcheck on /ready; GPU support still missing (optional)
 
 ---
 
@@ -158,18 +158,18 @@
 
 | # | Criterion | Status |
 |---|-----------|--------|
-| 1 | AI Model Loading | NOT MET |
-| 2 | Blockchain Anchoring | NOT MET |
-| 3 | Triple-AI Consensus | NOT MET |
-| 4 | SMTP Email Delivery | NOT MET |
-| 5 | API Authentication | NOT MET |
+| 1 | AI Model Loading | PARTIALLY MET |
+| 2 | Blockchain Anchoring | PARTIALLY MET |
+| 3 | Triple-AI Consensus | PARTIALLY MET |
+| 4 | SMTP Email Delivery | PARTIALLY MET |
+| 5 | API Authentication | MET |
 | 6 | 90% Test Coverage | NOT MET |
 | 7 | Forensic Report Generation | PARTIALLY MET |
-| 8 | Seal Credit System | PARTIALLY MET |
+| 8 | Seal Credit System | MET |
 | 9 | Performance Benchmarks | NOT MET |
 | 10 | Docker Production Deployment | PARTIALLY MET |
 
-**Current Score: 0/10 fully met, 3/10 partially met**
+**Current Score: 2/10 fully met, 6/10 partially met**
 
 ---
 
